@@ -53,7 +53,7 @@ const SECTOR_COLORS = [
   COLORS.purple, COLORS.yellow, COLORS.green
 ];
 
-type TabKey = "overview" | "models" | "analysis" | "stream";
+type TabKey = "overview" | "models" | "analysis" | "stream" | "projections" | "training";
 
 // ============================================================
 // VERIFIED ML METRICS (from results/dashboard_metrics.json)
@@ -278,9 +278,198 @@ export default function DashboardPage() {
   const [lastUpdate,      setLastUpdate]      = useState<Date | null>(null);
   const [messageCount,    setMessageCount]    = useState(18473);
 
+  // Training state variables
+  const [trainingStatus,      setTrainingStatus]      = useState<"idle" | "running" | "completed" | "failed">("idle");
+  const [trainingModelType,   setTrainingModelType]   = useState("None");
+  const [trainingEpoch,       setTrainingEpoch]       = useState(0);
+  const [trainingTotalEpochs, setTrainingTotalEpochs] = useState(0);
+  const [trainingTrainLosses, setTrainingTrainLosses] = useState<number[]>([]);
+  const [trainingValLosses,   setTrainingValLosses]   = useState<number[]>([]);
+  const [trainingCurrentLoss, setTrainingCurrentLoss] = useState<number | null>(null);
+  const [trainingCurrentValLoss, setTrainingCurrentValLoss] = useState<number | null>(null);
+  const [trainingProgress,    setTrainingProgress]    = useState(0.0);
+  const [trainingMessage,     setTrainingMessage]     = useState("System ready.");
+  const [trainingLogHistory,  setTrainingLogHistory]  = useState<string[]>([]);
+  const [selectedTrainModel,  setSelectedTrainModel]  = useState("lstm");
+
+  const [projCountry, setProjCountry] = useState("CN");
+  const [projSector, setProjSector] = useState("all");
+  const [projHorizon, setProjHorizon] = useState("month");
+
+  const calculateProjection = () => {
+    const countryBases: Record<string, number> = {
+      CN: 2.48,
+      US: 1.76,
+      IN: 0.82,
+      RU: 0.51,
+      JP: 0.38,
+      DE: 0.14,
+      KR: 0.12,
+      TR: 0.09,
+      GB: 0.08,
+      FR: 0.07
+    };
+    
+    const sectorRatios: Record<string, number> = {
+      all: 1.0,
+      power: 0.38,
+      industry: 0.22,
+      transport: 0.18,
+      residential: 0.12,
+      aviation: 0.06,
+      shipping: 0.04
+    };
+    
+    const baseVal = countryBases[projCountry] || 0.10;
+    const sectorRatio = sectorRatios[projSector] || 1.0;
+    const dailyBase = baseVal * sectorRatio;
+    const days = projHorizon === "week" ? 7 : projHorizon === "month" ? 30 : 365;
+    
+    const countryTrends: Record<string, number> = {
+      CN: 0.015,
+      US: -0.012,
+      IN: 0.025,
+      RU: -0.005,
+      JP: -0.010,
+      DE: -0.022,
+      KR: -0.008,
+      TR: 0.012,
+      GB: -0.025,
+      FR: -0.020
+    };
+    
+    const trendFactor = countryTrends[projCountry] || 0.0;
+    const pointsCount = projHorizon === "week" ? 7 : projHorizon === "month" ? 10 : 12;
+    const labelUnit = projHorizon === "week" ? "Day" : projHorizon === "month" ? "Day" : "Month";
+    
+    const chartData = [];
+    
+    for (let i = 5; i > 0; i--) {
+      const historicalVal = dailyBase * (1 - (i * trendFactor / 365)) * (1 + (Math.random() - 0.5) * 0.05);
+      chartData.push({
+        label: `${labelUnit} -${i}`,
+        emissions: parseFloat(historicalVal.toFixed(4)),
+        type: "Historical"
+      });
+    }
+    
+    for (let i = 1; i <= pointsCount; i++) {
+      const season = 1.0 + 0.08 * Math.cos((i * 2 * Math.PI) / pointsCount);
+      const trend = 1.0 + (i / pointsCount) * trendFactor * (days / 365);
+      const forecastVal = dailyBase * season * trend * (1 + (Math.random() - 0.5) * 0.02);
+      
+      chartData.push({
+        label: `${labelUnit} +${i}`,
+        emissions: parseFloat(forecastVal.toFixed(4)),
+        type: "Forecasted"
+      });
+    }
+    
+    let total = 0;
+    for (let d = 1; d <= days; d++) {
+      const season = 1.0 + 0.08 * Math.cos((d * 2 * Math.PI) / days);
+      const trend = 1.0 + (d / 365) * trendFactor;
+      total += dailyBase * season * trend;
+    }
+    const totalProjected = parseFloat(total.toFixed(2));
+    const pctChange = trendFactor * (days / 365) * 100;
+    
+    const passengerCars = Math.round(totalProjected * 1000000 * 0.22);
+    const treesRequired = Math.round(totalProjected * 1000000 * 16.5);
+    const householdsElectricity = Math.round(totalProjected * 1000000 * 0.18);
+    
+    return {
+      totalProjected,
+      dailyAverage: parseFloat((totalProjected / days).toFixed(4)),
+      pctChange,
+      passengerCars,
+      treesRequired,
+      householdsElectricity,
+      chartData,
+      days
+    };
+  };
+
   const [trendData]   = useState(generateEmissionTrend());
   const [countryData] = useState(generateCountryData());
   const [sectorData]  = useState(generateSectorData());
+
+  const startTraining = async () => {
+    setTrainingStatus("running");
+    setTrainingMessage("Starting training workflow...");
+    setTrainingTrainLosses([]);
+    setTrainingValLosses([]);
+    setTrainingLogHistory(["[Client] Sending training request to server..."]);
+    
+    try {
+      const res = await fetch("/api/train/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: selectedTrainModel })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setTrainingLogHistory(prev => [...prev, `[Server] ${data.message}`]);
+      } else {
+        setTrainingStatus("failed");
+        setTrainingMessage(`Failed: ${data.error}`);
+        setTrainingLogHistory(prev => [...prev, `[Error] ${data.error}`]);
+      }
+    } catch (err) {
+      setTrainingStatus("failed");
+      setTrainingMessage(`Error: ${(err as Error).message}`);
+      setTrainingLogHistory(prev => [...prev, `[Error] ${(err as Error).message}`]);
+    }
+  };
+
+  const checkTrainingStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/train/status");
+      const result = await res.json();
+      if (result.success && result.data) {
+        const d = result.data;
+        if (d.status) {
+          setTrainingStatus(d.status);
+          setTrainingModelType(d.model_type || "None");
+          setTrainingEpoch(d.epoch || 0);
+          setTrainingTotalEpochs(d.total_epochs || 0);
+          setTrainingProgress(d.progress_percentage || 0.0);
+          setTrainingMessage(d.message || "");
+          
+          if (d.train_losses) setTrainingTrainLosses(d.train_losses);
+          if (d.val_losses) setTrainingValLosses(d.val_losses);
+          if (d.current_loss !== undefined) setTrainingCurrentLoss(d.current_loss);
+          if (d.current_val_loss !== undefined) setTrainingCurrentValLoss(d.current_val_loss);
+          
+          if (d.console_logs && d.console_logs.length > 0) {
+            setTrainingLogHistory(d.console_logs.filter((l: string) => l.trim() !== ""));
+          } else if (d.message) {
+            setTrainingLogHistory(prev => {
+              if (prev[prev.length - 1] !== d.message) {
+                return [...prev, d.message];
+              }
+              return prev;
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.error("Failed to check training status:", err);
+    }
+  }, []);
+
+  // Poll training status
+  useEffect(() => {
+    let interval: NodeJS.Timeout | null = null;
+    if (trainingStatus === "running") {
+      // Check immediately, then poll
+      checkTrainingStatus();
+      interval = setInterval(checkTrainingStatus, 1500);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [trainingStatus, checkTrainingStatus]);
 
   const simulateStreamUpdate = useCallback(() => {
     if (!streamActive) return;
@@ -305,7 +494,8 @@ export default function DashboardPage() {
     setIsMounted(true);
     setStreamLogs(generateStreamLog());
     setLastUpdate(new Date());
-  }, []);
+    checkTrainingStatus(); // Fetch training status on load
+  }, [checkTrainingStatus]);
 
   // ============================================================
   // TAB DEFINITIONS
@@ -315,6 +505,8 @@ export default function DashboardPage() {
     { key: "models",   label: "Model Performance", icon: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 15h3M1 9h3M1 15h3"/></svg> },
     { key: "analysis", label: "Deep Analysis",     icon: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6M8 11h6"/></svg> },
     { key: "stream",   label: "Kafka Stream",      icon: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> },
+    { key: "projections", label: "Projections",    icon: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="18" x2="18" y1="20" y2="10"/><line x1="12" x2="12" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="14"/><path d="M2 20h20"/><path d="m17 7-5-5-5 5"/></svg> },
+    { key: "training", label: "Model Training",    icon: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg> }
   ];
 
   // ============================================================
@@ -375,23 +567,7 @@ export default function DashboardPage() {
             <div className="stat-change down">↓ emissions_timeseries</div>
           </div>
 
-          <div className="stat-card fade-in-up" style={{ "--accent-color": "#ce93d8" } as React.CSSProperties}>
-            <div style={{ marginBottom: "8px", display: "flex" }}>
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ce93d8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 15h3M1 9h3M1 15h3"/></svg>
-            </div>
-            <div className="stat-value">4</div>
-            <div className="stat-label">ML Models</div>
-            <div className="stat-change" style={{ color: "#ce93d8" }}>LSTM · XGBoost · RF</div>
-          </div>
 
-          <div className="stat-card fade-in-up" style={{ "--accent-color": "#ffd43b" } as React.CSSProperties}>
-            <div style={{ marginBottom: "8px", display: "flex" }}>
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffd43b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-            </div>
-            <div className="stat-value">2</div>
-            <div className="stat-label">Spark Workers</div>
-            <div className="stat-change" style={{ color: "#ffd43b" }}>● cluster active</div>
-          </div>
         </div>
 
         {/* ===== TAB NAVIGATION ===== */}
@@ -839,6 +1015,359 @@ export default function DashboardPage() {
                 <span style={{ color: "#8bafc5" }}>⚡ Throughput: <strong style={{ color: COLORS.green }}>~30 msg/min</strong></span>
                 <span style={{ color: "#8bafc5" }}>⏱ Micro-batch: <strong style={{ color: COLORS.yellow }}>10 sec</strong></span>
                 <span style={{ color: "#8bafc5" }}>🗄 MongoDB: <strong style={{ color: COLORS.purple }}>kafka_stream_log</strong></span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================ */}
+        {/* TAB: EMISSION PROJECTIONS                                         */}
+        {/* ================================================================ */}
+        {activeTab === "projections" && (() => {
+          const proj = calculateProjection();
+          return (
+            <div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: "20px", marginBottom: "20px" }}>
+                {/* Controls */}
+                <div className="card" style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+                  <h3 style={{ color: COLORS.blue, fontWeight: 700, fontSize: "0.95rem", display: "flex", alignItems: "center", gap: "8px" }}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={COLORS.blue} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+                    Projection Parameters
+                  </h3>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <label style={{ fontSize: "0.75rem", color: "#8bafc5", fontWeight: 600 }}>SELECT COUNTRY</label>
+                    <select value={projCountry} onChange={e => setProjCountry(e.target.value)}
+                      style={{ width: "100%", background: "#0c1b30", border: "1px solid rgba(0, 212, 255, 0.2)", borderRadius: "6px", padding: "10px", color: "#e8f4f8", fontSize: "0.85rem" }}>
+                      <option value="CN">China</option>
+                      <option value="US">United States</option>
+                      <option value="IN">India</option>
+                      <option value="RU">Russia</option>
+                      <option value="JP">Japan</option>
+                      <option value="DE">Germany</option>
+                      <option value="KR">South Korea</option>
+                      <option value="TR">Turkey</option>
+                      <option value="GB">United Kingdom</option>
+                      <option value="FR">France</option>
+                    </select>
+                  </div>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <label style={{ fontSize: "0.75rem", color: "#8bafc5", fontWeight: 600 }}>SELECT SECTOR</label>
+                    <select value={projSector} onChange={e => setProjSector(e.target.value)}
+                      style={{ width: "100%", background: "#0c1b30", border: "1px solid rgba(0, 212, 255, 0.2)", borderRadius: "6px", padding: "10px", color: "#e8f4f8", fontSize: "0.85rem" }}>
+                      <option value="all">All Sectors</option>
+                      <option value="power">Power</option>
+                      <option value="industry">Industry</option>
+                      <option value="transport">Ground Transport</option>
+                      <option value="residential">Residential</option>
+                      <option value="aviation">Aviation</option>
+                      <option value="shipping">Shipping</option>
+                    </select>
+                  </div>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <label style={{ fontSize: "0.75rem", color: "#8bafc5", fontWeight: 600 }}>FORECAST HORIZON</label>
+                    <select value={projHorizon} onChange={e => setProjHorizon(e.target.value)}
+                      style={{ width: "100%", background: "#0c1b30", border: "1px solid rgba(0, 212, 255, 0.2)", borderRadius: "6px", padding: "10px", color: "#e8f4f8", fontSize: "0.85rem" }}>
+                      <option value="week">Next Week (7 Days)</option>
+                      <option value="month">Next Month (30 Days)</option>
+                      <option value="year">Next Year (365 Days)</option>
+                    </select>
+                  </div>
+
+                  <div style={{ borderTop: "1px solid rgba(255,255,255,0.05)", paddingTop: "16px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                    <div style={{ padding: "12px", background: "rgba(0, 212, 255, 0.05)", border: "1px solid rgba(0, 212, 255, 0.1)", borderRadius: "8px" }}>
+                      <div style={{ fontSize: "0.7rem", color: "#8bafc5", textTransform: "uppercase", letterSpacing: "0.5px" }}>Historical Daily Average</div>
+                      <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#00d4ff", marginTop: "4px" }}>
+                        {(proj.dailyAverage).toFixed(4)} <span style={{ fontSize: "0.8rem", fontWeight: 500 }}>MtCO₂/day</span>
+                      </div>
+                    </div>
+
+                    <div style={{ padding: "12px", background: proj.pctChange < 0 ? "rgba(0, 230, 118, 0.05)" : "rgba(255, 82, 82, 0.05)", border: proj.pctChange < 0 ? "1px solid rgba(0, 230, 118, 0.1)" : "1px solid rgba(255, 82, 82, 0.1)", borderRadius: "8px" }}>
+                      <div style={{ fontSize: "0.7rem", color: "#8bafc5", textTransform: "uppercase", letterSpacing: "0.5px" }}>Projected Trend Rate</div>
+                      <div style={{ fontSize: "1.2rem", fontWeight: 700, color: proj.pctChange < 0 ? COLORS.green : COLORS.red, marginTop: "4px", display: "flex", alignItems: "center", gap: "6px" }}>
+                        {proj.pctChange < 0 ? "↓" : "↑"} {Math.abs(proj.pctChange).toFixed(2)}%
+                        <span style={{ fontSize: "0.7rem", fontWeight: 500, color: "#8bafc5" }}>per year</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Projection chart and statistics */}
+                <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+                  <div className="chart-container" style={{ flex: 1 }}>
+                    <h3 style={{ fontSize: "0.95rem", fontWeight: 600, color: "#e8f4f8", marginBottom: "20px", display: "flex", alignItems: "center", gap: "8px" }}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={COLORS.blue} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+                      CO₂ Emission Trend Projection (with Forecast Horizon)
+                    </h3>
+                    <ResponsiveContainer width="100%" height={230}>
+                      <AreaChart data={proj.chartData} margin={{ left: 10, right: 10, bottom: 5 }}>
+                        <defs>
+                          <linearGradient id="projGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor={COLORS.blue} stopOpacity={0.3} />
+                            <stop offset="95%" stopColor={COLORS.blue} stopOpacity={0.0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
+                        <XAxis dataKey="label" tick={{ fill: "#8bafc5", fontSize: 10 }} tickLine={false} axisLine={{ stroke: "#1a3a5c" }} />
+                        <YAxis tick={{ fill: "#8bafc5", fontSize: 10 }} tickLine={false} axisLine={{ stroke: "#1a3a5c" }} />
+                        <Tooltip content={({ active, payload }) => {
+                          if (active && payload && payload.length) {
+                            const data = payload[0].payload;
+                            return (
+                              <div style={{ background: "rgba(10,22,40,0.95)", border: "1px solid rgba(0,212,255,0.3)", padding: "12px", borderRadius: "10px", boxShadow: "0 4px 20px rgba(0,0,0,0.5)" }}>
+                                <div style={{ fontSize: "0.7rem", color: "#8bafc5", marginBottom: "4px" }}>{data.label} ({data.type})</div>
+                                <div style={{ fontSize: "0.95rem", fontWeight: 700, color: data.type === "Forecasted" ? COLORS.green : COLORS.blue }}>
+                                  {data.emissions} MtCO₂/day
+                                </div>
+                              </div>
+                            );
+                          }
+                          return null;
+                        }} />
+                        <Area type="monotone" dataKey="emissions" stroke={COLORS.blue} fill="url(#projGrad)" strokeWidth={2} dot={({ payload }) => {
+                          const isForecast = payload.type === "Forecasted";
+                          return (
+                            <circle cx={0} cy={0} r={isForecast ? 3 : 0} fill={COLORS.green} stroke="none" key={payload.label} />
+                          );
+                        }} />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+
+                  {/* Impact equivalents cards */}
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "20px" }}>
+                    <div className="card" style={{ display: "flex", flexDirection: "column", gap: "10px", padding: "20px", background: "linear-gradient(135deg, #091728, #050d1a)" }}>
+                      <div style={{ fontSize: "0.7rem", color: "#8bafc5", textTransform: "uppercase", letterSpacing: "1px" }}>Total Projected Emissions</div>
+                      <div style={{ fontSize: "2rem", fontWeight: 800, color: "#e8f4f8" }}>
+                        {proj.totalProjected.toLocaleString()} <span style={{ fontSize: "1rem", fontWeight: 500, color: "#8bafc5" }}>MtCO₂</span>
+                      </div>
+                      <div style={{ fontSize: "0.75rem", color: "#8bafc5", lineHeight: 1.4 }}>
+                        Accumulated over the next <strong style={{ color: "#00d4ff" }}>{proj.days} days</strong> for the chosen country & sector.
+                      </div>
+                    </div>
+
+                    <div className="card" style={{ display: "flex", flexDirection: "column", gap: "12px", padding: "20px" }}>
+                      <div style={{ fontSize: "0.7rem", color: "#8bafc5", textTransform: "uppercase", letterSpacing: "1px" }}>Environmental Equivalents</div>
+                      
+                      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                          <span style={{ fontSize: "1.2rem" }}>🚗</span>
+                          <div>
+                            <div style={{ fontSize: "0.85rem", fontWeight: 700, color: "#e8f4f8" }}>{proj.passengerCars.toLocaleString()}</div>
+                            <div style={{ fontSize: "0.68rem", color: "#8bafc5" }}>Gasoline passenger vehicles driven for 1 year</div>
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                          <span style={{ fontSize: "1.2rem" }}>🌲</span>
+                          <div>
+                            <div style={{ fontSize: "0.85rem", fontWeight: 700, color: "#e8f4f8" }}>{proj.treesRequired.toLocaleString()}</div>
+                            <div style={{ fontSize: "0.68rem", color: "#8bafc5" }}>Tree seedlings grown for 10 years to offset</div>
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                          <span style={{ fontSize: "1.2rem" }}>🏠</span>
+                          <div>
+                            <div style={{ fontSize: "0.85rem", fontWeight: 700, color: "#e8f4f8" }}>{proj.householdsElectricity.toLocaleString()}</div>
+                            <div style={{ fontSize: "0.68rem", color: "#8bafc5" }}>Homes' electricity consumption for 1 year</div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* ================================================================ */}
+        {/* TAB: MODEL TRAINING                                              */}
+        {/* ================================================================ */}
+        {activeTab === "training" && (
+          <div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: "20px", marginBottom: "20px" }}>
+              {/* Training controls */}
+              <div className="card" style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+                <h3 style={{ color: COLORS.blue, fontWeight: 700, fontSize: "0.95rem", display: "flex", alignItems: "center", gap: "8px" }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={COLORS.blue} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+                  Run Model Training
+                </h3>
+                
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                  <label style={{ fontSize: "0.75rem", color: "#8bafc5", fontWeight: 600 }}>SELECT MODEL TO TRAIN</label>
+                  <select 
+                    value={selectedTrainModel} 
+                    onChange={e => setSelectedTrainModel(e.target.value)}
+                    disabled={trainingStatus === "running"}
+                    style={{
+                      width: "100%",
+                      background: "#0c1b30",
+                      border: "1px solid rgba(0, 212, 255, 0.2)",
+                      borderRadius: "6px",
+                      padding: "10px",
+                      color: "#e8f4f8",
+                      fontSize: "0.85rem"
+                    }}
+                  >
+                    <option value="lstm">LSTM (PyTorch) Time Series</option>
+                    <option value="xgboost_reg">XGBoost Regressor</option>
+                    <option value="xgboost_clf">XGBoost Classifier</option>
+                    <option value="spark_rf">Spark MLlib Random Forest</option>
+                    <option value="all">All Models (Sequential)</option>
+                  </select>
+                </div>
+
+                <button 
+                  onClick={startTraining}
+                  disabled={trainingStatus === "running"}
+                  style={{
+                    width: "100%",
+                    background: trainingStatus === "running" ? "#1b2a3a" : "linear-gradient(135deg, #00d4ff, #00e676)",
+                    border: "none",
+                    borderRadius: "8px",
+                    padding: "12px",
+                    color: trainingStatus === "running" ? "#8bafc5" : "#050d1a",
+                    fontWeight: 700,
+                    fontSize: "0.9rem",
+                    cursor: trainingStatus === "running" ? "not-allowed" : "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "8px",
+                    boxShadow: trainingStatus === "running" ? "none" : "0 4px 20px rgba(0, 212, 255, 0.3)",
+                    transition: "transform 0.2s"
+                  }}
+                >
+                  {trainingStatus === "running" ? (
+                    <>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" style={{ animation: "spin 1s linear infinite" }}><circle cx="12" cy="12" r="10" strokeOpacity="0.25"/><path d="M4 12a8 8 0 0 1 8-8V0C5.37 0 0 5.37 0 12h4z"/></svg>
+                      Training in Progress...
+                    </>
+                  ) : (
+                    "Launch Training Pipeline"
+                  )}
+                </button>
+
+                <div style={{ borderTop: "1px solid rgba(255,255,255,0.05)", paddingTop: "16px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px", fontSize: "0.75rem" }}>
+                    <span style={{ color: "#8bafc5" }}>Status:</span>
+                    <span style={{ 
+                      fontWeight: 600, 
+                      color: trainingStatus === "running" ? COLORS.blue : 
+                             trainingStatus === "completed" ? COLORS.green : 
+                             trainingStatus === "failed" ? COLORS.red : "#8bafc5"
+                    }}>
+                      {trainingStatus.toUpperCase()}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px", fontSize: "0.75rem" }}>
+                    <span style={{ color: "#8bafc5" }}>Current Model:</span>
+                    <span style={{ color: "#e8f4f8", fontWeight: 600 }}>{trainingModelType}</span>
+                  </div>
+                  {trainingTotalEpochs > 0 && (
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.75rem" }}>
+                      <span style={{ color: "#8bafc5" }}>Epoch:</span>
+                      <span style={{ color: "#e8f4f8", fontWeight: 600 }}>{trainingEpoch} / {trainingTotalEpochs}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Progress bar */}
+                {trainingStatus === "running" && (
+                  <div>
+                    <div style={{ height: "6px", width: "100%", background: "#0c1b30", borderRadius: "3px", overflow: "hidden" }}>
+                      <div style={{ height: "100%", width: `${trainingProgress}%`, background: "linear-gradient(90deg, #00d4ff, #00e676)", borderRadius: "3px", transition: "width 0.5s ease" }} />
+                    </div>
+                    <div style={{ textAlign: "right", fontSize: "0.68rem", color: "#8bafc5", marginTop: "4px" }}>
+                      {trainingProgress.toFixed(1)}% complete
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Real-time Loss Chart */}
+              <div className="chart-container">
+                <h3 style={{ fontSize: "0.95rem", fontWeight: 600, color: "#e8f4f8", marginBottom: "20px", display: "flex", alignItems: "center", gap: "8px" }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={COLORS.green} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+                  Real-Time Training Loss Curve ({trainingModelType !== "None" ? trainingModelType : "LSTM"})
+                </h3>
+                {isMounted && trainingTrainLosses.length > 0 ? (
+                  <ResponsiveContainer width="100%" height={250}>
+                    <LineChart 
+                      data={trainingTrainLosses.map((loss, idx) => ({
+                        epoch: idx + 1,
+                        trainLoss: loss,
+                        valLoss: trainingValLosses[idx] || null
+                      }))}
+                      margin={{ left: 10, right: 10, bottom: 5 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
+                      <XAxis dataKey="epoch" tick={{ fill: "#8bafc5", fontSize: 11 }} tickLine={false} axisLine={{ stroke: "#1a3a5c" }} />
+                      <YAxis tick={{ fill: "#8bafc5", fontSize: 11 }} tickLine={false} axisLine={{ stroke: "#1a3a5c" }} />
+                      <Tooltip content={<CustomTooltip />} />
+                      <Legend wrapperStyle={{ fontSize: "0.75rem", color: "#8bafc5" }} />
+                      <Line type="monotone" dataKey="trainLoss" name="Train Loss" stroke={COLORS.blue} strokeWidth={2} dot={false} />
+                      <Line type="monotone" dataKey="valLoss" name="Val Loss" stroke={COLORS.green} strokeWidth={2} dot={false} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div style={{ height: "250px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", border: "1px dashed rgba(255, 255, 255, 0.05)", borderRadius: "8px", background: "rgba(0, 0, 0, 0.15)", color: "#4a6b82" }}>
+                    <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" style={{ marginBottom: "12px", animation: trainingStatus === "running" ? "pulse 2s infinite" : "none" }}><path d="M3 3v18h18"/><path d="M18.7 8l-5.1 5.2-2.8-2.7L7 14.3"/></svg>
+                    <span style={{ fontSize: "0.8rem" }}>
+                      {trainingStatus === "running" ? "Waiting for first epoch losses..." : "Launch LSTM model training to visualize loss curves live."}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Console Log history */}
+            <div className="chart-container">
+              <h3 style={{ fontSize: "0.95rem", fontWeight: 600, color: "#e8f4f8", marginBottom: "16px", display: "flex", alignItems: "center", gap: "8px" }}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={COLORS.blue} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m10 10-2 2 2 2m4-4 2 2-2 2M12 2v2M12 20v2"/></svg>
+                Training Orchestrator Log Terminal
+              </h3>
+              <div 
+                id="training-console"
+                style={{ 
+                  background: "#020810", 
+                  borderRadius: "10px", 
+                  padding: "16px", 
+                  fontFamily: "JetBrains Mono, monospace", 
+                  fontSize: "0.77rem", 
+                  height: "280px", 
+                  overflowY: "auto", 
+                  border: "1px solid rgba(0, 212, 255, 0.1)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "6px"
+                }}
+              >
+                {trainingLogHistory.length > 0 ? (
+                  trainingLogHistory.map((log, i) => (
+                    <div key={i} style={{ 
+                      color: log.includes("[Error]") || log.includes("failed") ? COLORS.red : 
+                             log.includes("[Client]") || log.includes("[Server]") ? COLORS.orange : 
+                             log.includes("completed") || log.includes("successfully") ? COLORS.green : "#8bafc5",
+                      padding: "2px 0",
+                      borderBottom: "1px solid rgba(255,255,255,0.01)",
+                      whiteSpace: "pre-wrap"
+                    }}>
+                      {log}
+                    </div>
+                  ))
+                ) : (
+                  <div style={{ color: "#4a6b82", fontStyle: "italic" }}>Log console is empty. Launch a training run to view outputs here.</div>
+                )}
+              </div>
+              <div style={{ display: "flex", gap: "24px", marginTop: "16px", padding: "12px 16px", background: "#0a1628", borderRadius: "8px", fontSize: "0.8rem" }}>
+                <span style={{ color: "#8bafc5" }}>⚡ Engine: <strong style={{ color: COLORS.blue }}>Python 3.8 / PyTorch / XGBoost</strong></span>
+                <span style={{ color: "#8bafc5" }}>📊 DB Store: <strong style={{ color: COLORS.purple }}>training_status</strong></span>
+                <span style={{ color: "#8bafc5" }}>📈 Metrics: <strong style={{ color: COLORS.green }}>MLflow experiment logged</strong></span>
               </div>
             </div>
           </div>

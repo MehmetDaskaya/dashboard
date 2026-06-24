@@ -8,7 +8,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 
-const MONGO_URI  = process.env.MONGODB_URI ?? "mongodb://admin:password@localhost:27017/carbon_footprint";
+const MONGO_URI  = process.env.MONGODB_URI ?? "mongodb://admin:password@localhost:27017/carbon_footprint?authSource=admin";
 const DB_NAME    = "carbon_footprint";
 const COLLECTION = "ml_predictions";
 

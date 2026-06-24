@@ -15,7 +15,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 // MongoDB connection string — fetched from environment variable
 // Must match the MongoDB service in docker-compose.yml
-const MONGO_URI = process.env.MONGODB_URI ?? "mongodb://admin:password@localhost:27017/carbon_footprint";
+const MONGO_URI = process.env.MONGODB_URI ?? "mongodb://admin:password@localhost:27017/carbon_footprint?authSource=admin";
 const DB_NAME   = "carbon_footprint";
 const COLLECTION = "emissions_timeseries";
 
